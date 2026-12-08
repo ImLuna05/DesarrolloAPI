@@ -1,0 +1,644 @@
+{
+  "openapi": "3.0.3",
+  "info": {
+    "title": "API REST - Luna's Barber Studio",
+    "version": "1.0.0",
+    "description": "## Descripción General\nAPI RESTful desarrollada con **Node.js, Express y MySQL** para la administración integral de **Luna's Barber Studio**.\n\n### Recursos Principales\n- **Sistema (`/health`):** Verificación de disponibilidad del servidor y conexión activa con MySQL.\n- **Usuarios (`/api/users`):** CRUD completo para clientes (`client`), barberos (`barber`) y administradores (`admin`), con validación de correo único.\n- **Servicios (`/api/services`):** Catálogo de servicios de barbería con duración en minutos, precio y **borrado lógico** (`is_active`).\n- **Citas (`/api/appointments`):** Agendamiento, reprogramación y cancelación de citas con cálculo automático de `end_datetime` basado en la duración del servicio.\n\n### Convenciones de la API\n- **Formato de intercambio:** `application/json` (UTF-8).\n- **Formato de fechas:** `YYYY-MM-DD HH:mm:ss` (ej. `2026-12-01 10:00:00`).\n- **Estructura estándar de respuesta:** Todas las respuestas devuelven `{ success, message, data }` (o `{ success, message, error }` en caso de fallo)."
+  },
+  "servers": [
+    {
+      "url": "/",
+      "description": "Servidor actual (Local o Producción en Railway)"
+    },
+    {
+      "url": "http://localhost:3000",
+      "description": "Servidor HTTP local de desarrollo"
+    }
+  ],
+  "tags": [
+    {
+      "name": "Sistema",
+      "description": "Verificación de estado del servidor y base de datos"
+    },
+    {
+      "name": "Usuarios",
+      "description": "Gestión de clientes, barberos y administradores"
+    },
+    {
+      "name": "Servicios",
+      "description": "Catálogo de servicios de barbería (con borrado lógico)"
+    },
+    {
+      "name": "Citas",
+      "description": "Reservación, actualización y cancelación de citas"
+    }
+  ],
+  "components": {
+    "schemas": {
+      "ErrorResponse": {
+        "type": "object",
+        "description": "Objeto estándar devuelto cuando ocurre un error de validación, recurso inexistente o conflicto.",
+        "properties": {
+          "success": { "type": "boolean", "example": false },
+          "message": { "type": "string", "example": "Recurso no encontrado" },
+          "error": {
+            "type": "object",
+            "nullable": true,
+            "properties": {
+              "code": { "type": "string", "nullable": true, "example": null }
+            }
+          }
+        }
+      },
+      "DeleteSuccessResponse": {
+        "type": "object",
+        "description": "Confirmación estándar al eliminar o desactivar un registro.",
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "message": { "type": "string", "example": "Registro eliminado correctamente" },
+          "data": { "type": "object", "nullable": true, "example": null }
+        }
+      },
+      "User": {
+        "type": "object",
+        "description": "Objeto de salida que representa un usuario registrado (sin contraseña).",
+        "properties": {
+          "id": { "type": "integer", "example": 4 },
+          "name": { "type": "string", "example": "Carlos Mendoza" },
+          "email": { "type": "string", "format": "email", "example": "carlos@ejemplo.com" },
+          "phone": { "type": "string", "nullable": true, "example": "8671234567" },
+          "role": { "type": "string", "enum": ["client", "barber", "admin"], "example": "client" }
+        }
+      },
+      "UserCreate": {
+        "type": "object",
+        "description": "Payload requerido para registrar un nuevo usuario.",
+        "required": ["name", "email", "password"],
+        "properties": {
+          "name": { "type": "string", "minLength": 2, "example": "Carlos Mendoza" },
+          "email": { "type": "string", "format": "email", "example": "carlos@ejemplo.com" },
+          "password": { "type": "string", "minLength": 6, "example": "secreto123" },
+          "phone": { "type": "string", "nullable": true, "example": "8671234567" },
+          "role": { "type": "string", "enum": ["client", "barber", "admin"], "default": "client", "example": "client" }
+        }
+      },
+      "UserUpdate": {
+        "type": "object",
+        "description": "Payload para actualizar total (PUT) o parcialmente (PATCH) un usuario.",
+        "properties": {
+          "name": { "type": "string", "minLength": 2, "example": "Carlos M. López" },
+          "email": { "type": "string", "format": "email", "example": "carlos.nuevo@ejemplo.com" },
+          "password": { "type": "string", "minLength": 6, "example": "nuevaClave123" },
+          "phone": { "type": "string", "nullable": true, "example": "8679876543" },
+          "role": { "type": "string", "enum": ["client", "barber", "admin"], "example": "barber" }
+        }
+      },
+      "UserSingleResponse": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "message": { "type": "string", "example": "Operación exitosa" },
+          "data": { "$ref": "#/components/schemas/User" }
+        }
+      },
+      "UserListResponse": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "message": { "type": "string", "example": "Usuarios obtenidos correctamente" },
+          "data": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/User" }
+          }
+        }
+      },
+      "Service": {
+        "type": "object",
+        "description": "Objeto de salida que representa un servicio del catálogo.",
+        "properties": {
+          "id": { "type": "integer", "example": 7 },
+          "name": { "type": "string", "example": "Corte y Barba" },
+          "description": { "type": "string", "nullable": true, "example": "Corte desvanecido con arreglo de barba y toalla caliente" },
+          "duration_minutes": { "type": "integer", "example": 60 },
+          "price": { "type": "number", "format": "float", "example": 250.0 },
+          "is_active": { "type": "boolean", "example": true }
+        }
+      },
+      "ServiceCreate": {
+        "type": "object",
+        "description": "Payload requerido para crear un servicio.",
+        "required": ["name", "duration_minutes", "price"],
+        "properties": {
+          "name": { "type": "string", "minLength": 2, "example": "Corte y Barba" },
+          "description": { "type": "string", "nullable": true, "example": "Corte desvanecido con arreglo de barba y toalla caliente" },
+          "duration_minutes": { "type": "integer", "minimum": 1, "example": 60 },
+          "price": { "type": "number", "minimum": 0, "example": 250 }
+        }
+      },
+      "ServiceUpdate": {
+        "type": "object",
+        "description": "Payload para modificar un servicio existente.",
+        "properties": {
+          "name": { "type": "string", "minLength": 2, "example": "Corte + Barba Premium" },
+          "description": { "type": "string", "nullable": true, "example": "Incluye exfoliación facial" },
+          "duration_minutes": { "type": "integer", "minimum": 1, "example": 60 },
+          "price": { "type": "number", "minimum": 0, "example": 280 },
+          "is_active": { "type": "boolean", "example": true }
+        }
+      },
+      "ServiceSingleResponse": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "message": { "type": "string", "example": "Operación exitosa" },
+          "data": { "$ref": "#/components/schemas/Service" }
+        }
+      },
+      "ServiceListResponse": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "message": { "type": "string", "example": "Servicios activos obtenidos correctamente" },
+          "data": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Service" }
+          }
+        }
+      },
+      "Appointment": {
+        "type": "object",
+        "description": "Objeto de salida que representa una cita agendada.",
+        "properties": {
+          "id": { "type": "integer", "example": 1 },
+          "client_id": { "type": "integer", "example": 4 },
+          "barber_id": { "type": "integer", "example": 5 },
+          "service_id": { "type": "integer", "example": 7 },
+          "start_datetime": { "type": "string", "example": "2026-12-01 10:00:00" },
+          "end_datetime": { "type": "string", "example": "2026-12-01 11:00:00" },
+          "status": { "type": "string", "enum": ["pending", "confirmed", "completed", "cancelled"], "example": "confirmed" },
+          "notes": { "type": "string", "nullable": true, "maxLength": 255, "example": "Degradado en 0.5 y línea en ceja" }
+        }
+      },
+      "AppointmentCreate": {
+        "type": "object",
+        "description": "Payload para agendar una nueva cita.",
+        "required": ["client_id", "barber_id", "service_id", "start_datetime"],
+        "properties": {
+          "client_id": { "type": "integer", "example": 4 },
+          "barber_id": { "type": "integer", "example": 5 },
+          "service_id": { "type": "integer", "example": 7 },
+          "start_datetime": { "type": "string", "example": "2026-12-01 10:00:00" },
+          "end_datetime": {
+            "type": "string",
+            "nullable": true,
+            "description": "Opcional. Si se omite, se calcula sumando duration_minutes del servicio.",
+            "example": "2026-12-01 11:00:00"
+          },
+          "status": {
+            "type": "string",
+            "enum": ["pending", "confirmed", "completed", "cancelled"],
+            "default": "pending",
+            "example": "confirmed"
+          },
+          "notes": { "type": "string", "nullable": true, "maxLength": 255, "example": "Cliente puntual" }
+        }
+      },
+      "AppointmentUpdate": {
+        "type": "object",
+        "description": "Payload para actualizar total (PUT) o parcialmente (PATCH) una cita.",
+        "properties": {
+          "client_id": { "type": "integer", "example": 4 },
+          "barber_id": { "type": "integer", "example": 5 },
+          "service_id": { "type": "integer", "example": 7 },
+          "start_datetime": { "type": "string", "example": "2026-12-01 11:30:00" },
+          "end_datetime": { "type": "string", "example": "2026-12-01 12:30:00" },
+          "status": { "type": "string", "enum": ["pending", "confirmed", "completed", "cancelled"], "example": "completed" },
+          "notes": { "type": "string", "nullable": true, "maxLength": 255, "example": "Cita finalizada sin novedades" }
+        }
+      },
+      "AppointmentSingleResponse": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "message": { "type": "string", "example": "Operación exitosa" },
+          "data": { "$ref": "#/components/schemas/Appointment" }
+        }
+      },
+      "AppointmentListResponse": {
+        "type": "object",
+        "properties": {
+          "success": { "type": "boolean", "example": true },
+          "message": { "type": "string", "example": "Citas obtenidas correctamente" },
+          "data": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/Appointment" }
+          }
+        }
+      }
+    },
+    "parameters": {
+      "IdParam": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "Identificador numérico entero positivo del recurso",
+        "schema": { "type": "integer", "minimum": 1, "example": 1 }
+      },
+      "RoleQueryParam": {
+        "name": "role",
+        "in": "query",
+        "required": false,
+        "description": "Filtrar usuarios por rol específico (opcional)",
+        "schema": { "type": "string", "enum": ["client", "barber", "admin"], "example": "barber" }
+      },
+      "StatusQueryParam": {
+        "name": "status",
+        "in": "query",
+        "required": false,
+        "description": "Filtrar citas por estado actual (opcional)",
+        "schema": { "type": "string", "enum": ["pending", "confirmed", "completed", "cancelled"], "example": "confirmed" }
+      }
+    }
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "tags": ["Sistema"],
+        "summary": "Verificar estado de la API y MySQL",
+        "description": "Comprueba que el servidor Express esté en línea y que exista conexión activa con la base de datos MySQL.",
+        "responses": {
+          "200": {
+            "description": "Servidor y base de datos operativos",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "success": { "type": "boolean", "example": true },
+                    "status": { "type": "string", "example": "ok" },
+                    "database": { "type": "string", "example": "connected" }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Fallo de conexión con la base de datos",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/users": {
+      "get": {
+        "tags": ["Usuarios"],
+        "summary": "Listar todos los usuarios",
+        "description": "Devuelve el listado de usuarios registrados. Permite filtrado opcional por rol mediante query string.",
+        "parameters": [
+          { "$ref": "#/components/parameters/RoleQueryParam" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Lista de usuarios obtenida correctamente",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/UserListResponse" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Usuarios"],
+        "summary": "Registrar un nuevo usuario",
+        "description": "Crea un cliente, barbero o administrador. Valida que el correo electrónico no esté registrado previamente.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/UserCreate" }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Usuario creado exitosamente",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UserSingleResponse" } } }
+          },
+          "400": {
+            "description": "Datos de entrada inválidos o campos requeridos faltantes",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "409": {
+            "description": "Conflicto: el correo electrónico ya está registrado",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/users/{id}": {
+      "parameters": [
+        { "$ref": "#/components/parameters/IdParam" }
+      ],
+      "get": {
+        "tags": ["Usuarios"],
+        "summary": "Obtener usuario por ID",
+        "responses": {
+          "200": {
+            "description": "Usuario encontrado",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UserSingleResponse" } } }
+          },
+          "400": {
+            "description": "El parámetro ID no es válido",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "404": {
+            "description": "Usuario no encontrado",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      },
+      "put": {
+        "tags": ["Usuarios"],
+        "summary": "Actualizar usuario (PUT)",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UserUpdate" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Usuario actualizado correctamente",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UserSingleResponse" } } }
+          },
+          "400": {
+            "description": "Datos o ID inválidos",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "404": {
+            "description": "Usuario no encontrado",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "409": {
+            "description": "El correo electrónico ya está en uso por otro usuario",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      },
+      "patch": {
+        "tags": ["Usuarios"],
+        "summary": "Actualizar parcialmente usuario (PATCH)",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UserUpdate" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Usuario actualizado parcialmente",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/UserSingleResponse" } } }
+          },
+          "400": {
+            "description": "Datos o ID inválidos",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "404": {
+            "description": "Usuario no encontrado",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "409": {
+            "description": "El correo electrónico ya está en uso por otro usuario",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["Usuarios"],
+        "summary": "Eliminar usuario",
+        "responses": {
+          "200": {
+            "description": "Usuario eliminado correctamente",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DeleteSuccessResponse" } } }
+          },
+          "404": {
+            "description": "Usuario no encontrado",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/services": {
+      "get": {
+        "tags": ["Servicios"],
+        "summary": "Listar servicios activos",
+        "description": "Retorna únicamente los servicios del catálogo cuyo estado `is_active` es verdadero.",
+        "responses": {
+          "200": {
+            "description": "Lista de servicios activos",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ServiceListResponse" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Servicios"],
+        "summary": "Crear un nuevo servicio",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceCreate" } } }
+        },
+        "responses": {
+          "201": {
+            "description": "Servicio creado exitosamente",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceSingleResponse" } } }
+          },
+          "400": {
+            "description": "Datos inválidos (nombre, duración o precio fuera de rango)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/services/{id}": {
+      "parameters": [
+        { "$ref": "#/components/parameters/IdParam" }
+      ],
+      "get": {
+        "tags": ["Servicios"],
+        "summary": "Obtener servicio activo por ID",
+        "responses": {
+          "200": {
+            "description": "Servicio encontrado",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceSingleResponse" } } }
+          },
+          "404": {
+            "description": "Servicio no encontrado o desactivado",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      },
+      "put": {
+        "tags": ["Servicios"],
+        "summary": "Actualizar servicio",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceUpdate" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Servicio actualizado",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ServiceSingleResponse" } } }
+          },
+          "400": {
+            "description": "Datos inválidos",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "404": {
+            "description": "Servicio no encontrado",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["Servicios"],
+        "summary": "Desactivar servicio (borrado lógico)",
+        "description": "Marca el servicio como inactivo (`is_active = false`) sin eliminar el historial de citas asociadas.",
+        "responses": {
+          "200": {
+            "description": "Servicio desactivado correctamente",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DeleteSuccessResponse" } } }
+          },
+          "404": {
+            "description": "Servicio no encontrado o ya inactivo",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/appointments": {
+      "get": {
+        "tags": ["Citas"],
+        "summary": "Listar todas las citas",
+        "description": "Obtiene las citas registradas. Permite filtrar opcionalmente por estado mediante query string.",
+        "parameters": [
+          { "$ref": "#/components/parameters/StatusQueryParam" }
+        ],
+        "responses": {
+          "200": {
+            "description": "Lista de citas obtenida correctamente",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/AppointmentListResponse" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["Citas"],
+        "summary": "Agendar una nueva cita",
+        "description": "Crea una cita validando la existencia de cliente, barbero y servicio activo, y calcula `end_datetime` automáticamente si no se envía.",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AppointmentCreate" } } }
+        },
+        "responses": {
+          "201": {
+            "description": "Cita agendada exitosamente",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AppointmentSingleResponse" } } }
+          },
+          "400": {
+            "description": "Regla de negocio o formato inválido (ej. cliente igual a barbero, fecha mal formateada)",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "404": {
+            "description": "Cliente, barbero o servicio no existe / está inactivo",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "409": {
+            "description": "Conflicto de horario para el barbero seleccionado",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    },
+    "/api/appointments/{id}": {
+      "parameters": [
+        { "$ref": "#/components/parameters/IdParam" }
+      ],
+      "get": {
+        "tags": ["Citas"],
+        "summary": "Obtener cita por ID",
+        "responses": {
+          "200": {
+            "description": "Cita encontrada",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AppointmentSingleResponse" } } }
+          },
+          "404": {
+            "description": "Cita no encontrada",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      },
+      "put": {
+        "tags": ["Citas"],
+        "summary": "Actualizar cita (PUT)",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AppointmentUpdate" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Cita actualizada",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AppointmentSingleResponse" } } }
+          },
+          "400": {
+            "description": "Datos inválidos",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "404": {
+            "description": "Cita o referencia no encontrada",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      },
+      "patch": {
+        "tags": ["Citas"],
+        "summary": "Actualizar parcialmente cita (PATCH)",
+        "requestBody": {
+          "required": true,
+          "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AppointmentUpdate" } } }
+        },
+        "responses": {
+          "200": {
+            "description": "Cita actualizada parcialmente",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/AppointmentSingleResponse" } } }
+          },
+          "400": {
+            "description": "Datos inválidos",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          },
+          "404": {
+            "description": "Cita no encontrada",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["Citas"],
+        "summary": "Eliminar cita",
+        "responses": {
+          "200": {
+            "description": "Cita eliminada correctamente",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/DeleteSuccessResponse" } } }
+          },
+          "404": {
+            "description": "Cita no encontrada",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } } }
+          }
+        }
+      }
+    }
+  }
+}
